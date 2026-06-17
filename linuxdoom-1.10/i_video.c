@@ -24,6 +24,7 @@
 static const char
 rcsid[] = "$Id: i_x.c,v 1.6 1997/02/03 22:45:10 b1 Exp $";
 
+#include <stdint.h>
 #include <stdlib.h>
 #include <unistd.h>
 #include <sys/ipc.h>
@@ -46,7 +47,7 @@ int XShmGetEventBase( Display* dpy ); // problems with g++?
 #include <sys/socket.h>
 
 #include <netinet/in.h>
-#include <errnos.h>
+#include <errno.h>
 #include <signal.h>
 
 #include "doomstat.h"
@@ -88,6 +89,18 @@ int		doPointerWarp = POINTER_WARP_COUNTDOWN;
 // According to Dave Taylor, it still is a bonehead thing
 // to use ....
 static int	multiply=1;
+
+// TrueColor palette: maps 8-bit DOOM palette index -> 32-bit XRGB pixel
+static uint32_t	tc_palette[256];
+static int	tc_red_shift, tc_green_shift, tc_blue_shift;
+
+static int mask_to_shift(unsigned long mask)
+{
+    int shift = 0;
+    if (!mask) return 0;
+    while (!(mask & 1)) { mask >>= 1; shift++; }
+    return shift;
+}
 
 
 //
@@ -163,16 +176,16 @@ int xlatekey(void)
 
 void I_ShutdownGraphics(void)
 {
-  // Detach from X server
-  if (!XShmDetach(X_display, &X_shminfo))
-	    I_Error("XShmDetach() failed in I_ShutdownGraphics()");
+  if (!X_display)
+      return;
 
-  // Release shared memory.
-  shmdt(X_shminfo.shmaddr);
-  shmctl(X_shminfo.shmid, IPC_RMID, 0);
-
-  // Paranoia.
-  image->data = NULL;
+  if (doShm) {
+      if (!XShmDetach(X_display, &X_shminfo))
+	  I_Error("XShmDetach() failed in I_ShutdownGraphics()");
+      shmdt(X_shminfo.shmaddr);
+      shmctl(X_shminfo.shmid, IPC_RMID, 0);
+      image->data = NULL;
+  }
 }
 
 
@@ -351,173 +364,61 @@ void I_UpdateNoBlit (void)
 //
 void I_FinishUpdate (void)
 {
-
     static int	lasttic;
     int		tics;
     int		i;
-    // UNUSED static unsigned char *bigscreen=0;
 
     // draws little dots on the bottom of the screen
     if (devparm)
     {
-
 	i = I_GetTime();
 	tics = i - lasttic;
 	lasttic = i;
 	if (tics > 20) tics = 20;
-
 	for (i=0 ; i<tics*2 ; i+=2)
 	    screens[0][ (SCREENHEIGHT-1)*SCREENWIDTH + i] = 0xff;
 	for ( ; i<20*2 ; i+=2)
 	    screens[0][ (SCREENHEIGHT-1)*SCREENWIDTH + i] = 0x0;
-    
     }
 
-    // scales the screen size before blitting it
-    if (multiply == 2)
+    // Convert 8-bit palette indices to 32-bit TrueColor pixels, with scaling.
     {
-	unsigned int *olineptrs[2];
-	unsigned int *ilineptr;
-	int x, y, i;
-	unsigned int twoopixels;
-	unsigned int twomoreopixels;
-	unsigned int fouripixels;
+	const byte	*src = screens[0];
+	uint32_t	*dst = (uint32_t *)image->data;
+	int		x, y, dx, dy;
 
-	ilineptr = (unsigned int *) (screens[0]);
-	for (i=0 ; i<2 ; i++)
-	    olineptrs[i] = (unsigned int *) &image->data[i*X_width];
-
-	y = SCREENHEIGHT;
-	while (y--)
+	if (multiply == 1)
 	{
-	    x = SCREENWIDTH;
-	    do
-	    {
-		fouripixels = *ilineptr++;
-		twoopixels =	(fouripixels & 0xff000000)
-		    |	((fouripixels>>8) & 0xffff00)
-		    |	((fouripixels>>16) & 0xff);
-		twomoreopixels =	((fouripixels<<16) & 0xff000000)
-		    |	((fouripixels<<8) & 0xffff00)
-		    |	(fouripixels & 0xff);
-#ifdef __BIG_ENDIAN__
-		*olineptrs[0]++ = twoopixels;
-		*olineptrs[1]++ = twoopixels;
-		*olineptrs[0]++ = twomoreopixels;
-		*olineptrs[1]++ = twomoreopixels;
-#else
-		*olineptrs[0]++ = twomoreopixels;
-		*olineptrs[1]++ = twomoreopixels;
-		*olineptrs[0]++ = twoopixels;
-		*olineptrs[1]++ = twoopixels;
-#endif
-	    } while (x-=4);
-	    olineptrs[0] += X_width/4;
-	    olineptrs[1] += X_width/4;
+	    for (i = 0 ; i < SCREENWIDTH*SCREENHEIGHT ; i++)
+		dst[i] = tc_palette[src[i]];
 	}
-
-    }
-    else if (multiply == 3)
-    {
-	unsigned int *olineptrs[3];
-	unsigned int *ilineptr;
-	int x, y, i;
-	unsigned int fouropixels[3];
-	unsigned int fouripixels;
-
-	ilineptr = (unsigned int *) (screens[0]);
-	for (i=0 ; i<3 ; i++)
-	    olineptrs[i] = (unsigned int *) &image->data[i*X_width];
-
-	y = SCREENHEIGHT;
-	while (y--)
+	else
 	{
-	    x = SCREENWIDTH;
-	    do
-	    {
-		fouripixels = *ilineptr++;
-		fouropixels[0] = (fouripixels & 0xff000000)
-		    |	((fouripixels>>8) & 0xff0000)
-		    |	((fouripixels>>16) & 0xffff);
-		fouropixels[1] = ((fouripixels<<8) & 0xff000000)
-		    |	(fouripixels & 0xffff00)
-		    |	((fouripixels>>8) & 0xff);
-		fouropixels[2] = ((fouripixels<<16) & 0xffff0000)
-		    |	((fouripixels<<8) & 0xff00)
-		    |	(fouripixels & 0xff);
-#ifdef __BIG_ENDIAN__
-		*olineptrs[0]++ = fouropixels[0];
-		*olineptrs[1]++ = fouropixels[0];
-		*olineptrs[2]++ = fouropixels[0];
-		*olineptrs[0]++ = fouropixels[1];
-		*olineptrs[1]++ = fouropixels[1];
-		*olineptrs[2]++ = fouropixels[1];
-		*olineptrs[0]++ = fouropixels[2];
-		*olineptrs[1]++ = fouropixels[2];
-		*olineptrs[2]++ = fouropixels[2];
-#else
-		*olineptrs[0]++ = fouropixels[2];
-		*olineptrs[1]++ = fouropixels[2];
-		*olineptrs[2]++ = fouropixels[2];
-		*olineptrs[0]++ = fouropixels[1];
-		*olineptrs[1]++ = fouropixels[1];
-		*olineptrs[2]++ = fouropixels[1];
-		*olineptrs[0]++ = fouropixels[0];
-		*olineptrs[1]++ = fouropixels[0];
-		*olineptrs[2]++ = fouropixels[0];
-#endif
-	    } while (x-=4);
-	    olineptrs[0] += 2*X_width/4;
-	    olineptrs[1] += 2*X_width/4;
-	    olineptrs[2] += 2*X_width/4;
+	    for (y = 0 ; y < SCREENHEIGHT ; y++)
+		for (x = 0 ; x < SCREENWIDTH ; x++)
+		{
+		    uint32_t p = tc_palette[src[y*SCREENWIDTH + x]];
+		    for (dy = 0 ; dy < multiply ; dy++)
+			for (dx = 0 ; dx < multiply ; dx++)
+			    dst[(y*multiply + dy)*X_width + x*multiply + dx] = p;
+		}
 	}
-
-    }
-    else if (multiply == 4)
-    {
-	// Broken. Gotta fix this some day.
-	void Expand4(unsigned *, double *);
-  	Expand4 ((unsigned *)(screens[0]), (double *) (image->data));
     }
 
     if (doShm)
     {
-
-	if (!XShmPutImage(	X_display,
-				X_mainWindow,
-				X_gc,
-				image,
-				0, 0,
-				0, 0,
-				X_width, X_height,
-				True ))
+	if (!XShmPutImage(X_display, X_mainWindow, X_gc, image,
+			  0, 0, 0, 0, X_width, X_height, True))
 	    I_Error("XShmPutImage() failed\n");
-
-	// wait for it to finish and processes all input events
 	shmFinished = false;
-	do
-	{
-	    I_GetEvent();
-	} while (!shmFinished);
-
+	do { I_GetEvent(); } while (!shmFinished);
     }
     else
     {
-
-	// draw the image
-	XPutImage(	X_display,
-			X_mainWindow,
-			X_gc,
-			image,
-			0, 0,
-			0, 0,
-			X_width, X_height );
-
-	// sync up with server
+	XPutImage(X_display, X_mainWindow, X_gc, image,
+		  0, 0, 0, 0, X_width, X_height);
 	XSync(X_display, False);
-
     }
-
 }
 
 
@@ -537,7 +438,6 @@ static XColor	colors[256];
 
 void UploadNewPalette(Colormap cmap, byte *palette)
 {
-
     register int	i;
     register int	c;
     static boolean	firstcall = true;
@@ -547,33 +447,42 @@ void UploadNewPalette(Colormap cmap, byte *palette)
 #else
     if (X_visualinfo.class == PseudoColor && X_visualinfo.depth == 8)
 #endif
+    {
+	// PseudoColor path: update X colormap entries
+	if (firstcall)
 	{
-	    // initialize the colormap
-	    if (firstcall)
-	    {
-		firstcall = false;
-		for (i=0 ; i<256 ; i++)
-		{
-		    colors[i].pixel = i;
-		    colors[i].flags = DoRed|DoGreen|DoBlue;
-		}
-	    }
-
-	    // set the X colormap entries
+	    firstcall = false;
 	    for (i=0 ; i<256 ; i++)
 	    {
-		c = gammatable[usegamma][*palette++];
-		colors[i].red = (c<<8) + c;
-		c = gammatable[usegamma][*palette++];
-		colors[i].green = (c<<8) + c;
-		c = gammatable[usegamma][*palette++];
-		colors[i].blue = (c<<8) + c;
+		colors[i].pixel = i;
+		colors[i].flags = DoRed|DoGreen|DoBlue;
 	    }
-
-	    // store the colors to the current colormap
-	    XStoreColors(X_display, cmap, colors, 256);
-
 	}
+	for (i=0 ; i<256 ; i++)
+	{
+	    c = gammatable[usegamma][*palette++];
+	    colors[i].red = (c<<8) + c;
+	    c = gammatable[usegamma][*palette++];
+	    colors[i].green = (c<<8) + c;
+	    c = gammatable[usegamma][*palette++];
+	    colors[i].blue = (c<<8) + c;
+	}
+	XStoreColors(X_display, cmap, colors, 256);
+    }
+    else
+    {
+	// TrueColor path: build 32-bit XRGB lookup table
+	firstcall = false;
+	for (i=0 ; i<256 ; i++)
+	{
+	    int r = gammatable[usegamma][*palette++];
+	    int g = gammatable[usegamma][*palette++];
+	    int b = gammatable[usegamma][*palette++];
+	    tc_palette[i] = ((uint32_t)r << tc_red_shift)
+	                  | ((uint32_t)g << tc_green_shift)
+	                  | ((uint32_t)b << tc_blue_shift);
+	}
+    }
 }
 
 //
@@ -666,7 +575,6 @@ void grabsharedmemory(int size)
       id = shmget((key_t)key, size, IPC_CREAT|0777);
       if (id==-1)
       {
-	extern int errno;
 	fprintf(stderr, "errno=%d\n", errno);
 	I_Error("Could not get any shared memory");
       }
@@ -685,8 +593,8 @@ void grabsharedmemory(int size)
   // attach to the shared memory segment
   image->data = X_shminfo.shmaddr = shmat(id, 0, 0);
   
-  fprintf(stderr, "shared memory id=%d, addr=0x%x\n", id,
-	  (int) (image->data));
+  fprintf(stderr, "shared memory id=%d, addr=0x%lx\n", id,
+	  (unsigned long)(intptr_t)(image->data));
 }
 
 void I_InitGraphics(void)
@@ -766,11 +674,15 @@ void I_InitGraphics(void)
 	    I_Error("Could not open display (DISPLAY=[%s])", getenv("DISPLAY"));
     }
 
-    // use the default visual 
     X_screen = DefaultScreen(X_display);
-    if (!XMatchVisualInfo(X_display, X_screen, 8, PseudoColor, &X_visualinfo))
-	I_Error("xdoom currently only supports 256-color PseudoColor screens");
+    // Prefer TrueColor 24-bit; fall back to 32-bit TrueColor
+    if (!XMatchVisualInfo(X_display, X_screen, 24, TrueColor, &X_visualinfo))
+	if (!XMatchVisualInfo(X_display, X_screen, 32, TrueColor, &X_visualinfo))
+	    I_Error("No 24- or 32-bit TrueColor visual available");
     X_visual = X_visualinfo.visual;
+    tc_red_shift   = mask_to_shift(X_visualinfo.red_mask);
+    tc_green_shift = mask_to_shift(X_visualinfo.green_mask);
+    tc_blue_shift  = mask_to_shift(X_visualinfo.blue_mask);
 
     // check for the MITSHM extension
     doShm = XShmQueryExtension(X_display);
@@ -790,9 +702,9 @@ void I_InitGraphics(void)
 
     fprintf(stderr, "Using MITSHM extension\n");
 
-    // create the colormap
+    // create the colormap (AllocNone for TrueColor)
     X_cmap = XCreateColormap(X_display, RootWindow(X_display,
-						   X_screen), X_visual, AllocAll);
+						   X_screen), X_visual, AllocNone);
 
     // setup attributes for main window
     attribmask = CWEventMask | CWColormap | CWBorderPixel;
@@ -806,16 +718,16 @@ void I_InitGraphics(void)
     attribs.border_pixel = 0;
 
     // create the main window
-    X_mainWindow = XCreateWindow(	X_display,
-					RootWindow(X_display, X_screen),
-					x, y,
-					X_width, X_height,
-					0, // borderwidth
-					8, // depth
-					InputOutput,
-					X_visual,
-					attribmask,
-					&attribs );
+    X_mainWindow = XCreateWindow(X_display,
+				 RootWindow(X_display, X_screen),
+				 x, y,
+				 X_width, X_height,
+				 0,                   // borderwidth
+				 X_visualinfo.depth,  // depth from matched visual
+				 InputOutput,
+				 X_visual,
+				 attribmask,
+				 &attribs);
 
     XDefineCursor(X_display, X_mainWindow,
 		  createnullcursor( X_display, X_mainWindow ) );
@@ -856,14 +768,14 @@ void I_InitGraphics(void)
 	X_shmeventtype = XShmGetEventBase(X_display) + ShmCompletion;
 
 	// create the image
-	image = XShmCreateImage(	X_display,
-					X_visual,
-					8,
-					ZPixmap,
-					0,
-					&X_shminfo,
-					X_width,
-					X_height );
+	image = XShmCreateImage(X_display,
+				X_visual,
+				X_visualinfo.depth,
+				ZPixmap,
+				0,
+				&X_shminfo,
+				X_width,
+				X_height);
 
 	grabsharedmemory(image->bytes_per_line * image->height);
 
@@ -895,22 +807,20 @@ void I_InitGraphics(void)
     }
     else
     {
-	image = XCreateImage(	X_display,
-    				X_visual,
-    				8,
-    				ZPixmap,
-    				0,
-    				(char*)malloc(X_width * X_height),
-    				X_width, X_height,
-    				8,
-    				X_width );
+	image = XCreateImage(X_display,
+    			     X_visual,
+    			     X_visualinfo.depth,
+    			     ZPixmap,
+    			     0,
+    			     (char*)malloc(X_width * X_height * 4),
+    			     X_width, X_height,
+    			     32,
+    			     X_width * 4);
 
     }
 
-    if (multiply == 1)
-	screens[0] = (unsigned char *) (image->data);
-    else
-	screens[0] = (unsigned char *) malloc (SCREENWIDTH * SCREENHEIGHT);
+    // image->data is 32-bit TrueColor; screens[0] is always a separate 8-bit buffer
+    screens[0] = (unsigned char *) malloc (SCREENWIDTH * SCREENHEIGHT);
 
 }
 
@@ -986,13 +896,13 @@ Expand4
 	{
 	    fourpixels = lineptr[0];
 			
-	    dpixel = *(double *)( (int)exp + ( (fourpixels&0xffff0000)>>13) );
+	    dpixel = *(double *)( (intptr_t)exp + ( (fourpixels&0xffff0000)>>13) );
 	    xline[0] = dpixel;
 	    xline[160] = dpixel;
 	    xline[320] = dpixel;
 	    xline[480] = dpixel;
 			
-	    dpixel = *(double *)( (int)exp + ( (fourpixels&0xffff)<<3 ) );
+	    dpixel = *(double *)( (intptr_t)exp + ( (fourpixels&0xffff)<<3 ) );
 	    xline[1] = dpixel;
 	    xline[161] = dpixel;
 	    xline[321] = dpixel;
@@ -1000,13 +910,13 @@ Expand4
 
 	    fourpixels = lineptr[1];
 			
-	    dpixel = *(double *)( (int)exp + ( (fourpixels&0xffff0000)>>13) );
+	    dpixel = *(double *)( (intptr_t)exp + ( (fourpixels&0xffff0000)>>13) );
 	    xline[2] = dpixel;
 	    xline[162] = dpixel;
 	    xline[322] = dpixel;
 	    xline[482] = dpixel;
 			
-	    dpixel = *(double *)( (int)exp + ( (fourpixels&0xffff)<<3 ) );
+	    dpixel = *(double *)( (intptr_t)exp + ( (fourpixels&0xffff)<<3 ) );
 	    xline[3] = dpixel;
 	    xline[163] = dpixel;
 	    xline[323] = dpixel;
@@ -1014,13 +924,13 @@ Expand4
 
 	    fourpixels = lineptr[2];
 			
-	    dpixel = *(double *)( (int)exp + ( (fourpixels&0xffff0000)>>13) );
+	    dpixel = *(double *)( (intptr_t)exp + ( (fourpixels&0xffff0000)>>13) );
 	    xline[4] = dpixel;
 	    xline[164] = dpixel;
 	    xline[324] = dpixel;
 	    xline[484] = dpixel;
 			
-	    dpixel = *(double *)( (int)exp + ( (fourpixels&0xffff)<<3 ) );
+	    dpixel = *(double *)( (intptr_t)exp + ( (fourpixels&0xffff)<<3 ) );
 	    xline[5] = dpixel;
 	    xline[165] = dpixel;
 	    xline[325] = dpixel;
@@ -1028,13 +938,13 @@ Expand4
 
 	    fourpixels = lineptr[3];
 			
-	    dpixel = *(double *)( (int)exp + ( (fourpixels&0xffff0000)>>13) );
+	    dpixel = *(double *)( (intptr_t)exp + ( (fourpixels&0xffff0000)>>13) );
 	    xline[6] = dpixel;
 	    xline[166] = dpixel;
 	    xline[326] = dpixel;
 	    xline[486] = dpixel;
 			
-	    dpixel = *(double *)( (int)exp + ( (fourpixels&0xffff)<<3 ) );
+	    dpixel = *(double *)( (intptr_t)exp + ( (fourpixels&0xffff)<<3 ) );
 	    xline[7] = dpixel;
 	    xline[167] = dpixel;
 	    xline[327] = dpixel;
