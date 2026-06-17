@@ -159,11 +159,14 @@ void P_MovePlayer (player_t* player)
 	
     if (cmd->forwardmove && onground)
 	P_Thrust (player, player->mo->angle, cmd->forwardmove*2048);
-    
+
     if (cmd->sidemove && onground)
 	P_Thrust (player, player->mo->angle-ANG90, cmd->sidemove*2048);
 
-    if ( (cmd->forwardmove || cmd->sidemove) 
+    if ((cmd->buttons & BT_JUMP) && onground)
+	player->mo->momz = 8*FRACUNIT;
+
+    if ( (cmd->forwardmove || cmd->sidemove)
 	 && player->mo->state == &states[S_PLAY] )
     {
 	P_SetMobjState (player->mo, S_PLAY_RUN1);

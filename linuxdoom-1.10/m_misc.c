@@ -182,6 +182,7 @@ extern int	key_fire;
 extern int	key_use;
 extern int	key_strafe;
 extern int	key_speed;
+extern int	key_jump;
 
 extern int	mousebfire;
 extern int	mousebstrafe;
@@ -252,6 +253,7 @@ default_t	defaults[] =
     {"key_use",&key_use, ' '},
     {"key_strafe",&key_strafe, KEY_RALT},
     {"key_speed",&key_speed, KEY_RSHIFT},
+    {"key_jump",&key_jump, 'j'},
 
 // UNIX hack, to be removed. 
 #ifdef SNDSERV
